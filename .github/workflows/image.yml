@@ -38,7 +38,8 @@ jobs:
           cpus=$(nproc)
           docker run -d --name resnet --cpus="$((cpus < 4 ? cpus : 4))" --memory=2g --read-only --cap-drop=ALL \
             --security-opt=no-new-privileges -p 127.0.0.1:8080:8080 "$IMAGE"
-          curl --retry 30 --retry-connrefused --retry-delay 2 --max-time 5 -fsS localhost:8080/v2/health/ready
+          curl --retry 30 --retry-all-errors --retry-delay 2 --max-time 5 \
+            -fsS http://127.0.0.1:8080/v2/health/ready
       - name: Test HTTP contract and measure load
         run: |
           python3 tests/test_contract.py

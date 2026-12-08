@@ -1,0 +1,109 @@
+name: Test and publish ResNet-18
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      IMAGE: hw1-resnet:${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build once and check size
+        run: |
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE" .
+          bytes=$(docker image inspect "$IMAGE" --format '{{.Size}}')
+          echo "Uncompressed image size: $bytes bytes"
+          test "$bytes" -lt 1000000000
+      - name: Start with resource limits
+        run: |
+          cpus=$(nproc)
+          docker run -d --name resnet --cpus="$((cpus < 4 ? cpus : 4))" --memory=2g --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges -p 127.0.0.1:8080:8080 "$IMAGE"
+          curl --retry 30 --retry-connrefused --retry-delay 2 --max-time 5 -fsS localhost:8080/v2/health/ready
+      - name: Test HTTP contract and measure load
+        run: |
+          python3 tests/test_contract.py
+          python3 scripts/load.py | tee load.json
+          node --check static/camera.js
+      - name: Container logs
+        if: failure()
+        run: docker logs resnet || true
+      - name: Generate SPDX SBOM from the tested image
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610
+        with:
+          image: ${{ env.IMAGE }}
+          syft-version: v1.57.2
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: checks-${{ matrix.arch }}
+          path: |
+            sbom.spdx.json
+            load.json
+      - name: Save tested image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: docker save "$IMAGE" | gzip -1 > image.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: image-${{ matrix.arch }}
+          path: image.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+      contents: read
+    concurrency: publish-resnet-main
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: image-*
+          path: images
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish tested platforms and manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for arch in amd64 arm64; do
+            docker load -i "images/image-$arch/image.tar.gz"
+            docker tag "hw1-resnet:$arch" "$image:$GITHUB_SHA-$arch"
+            docker push "$image:$GITHUB_SHA-$arch"
+          done
+          docker buildx imagetools create -t "$image:$GITHUB_SHA" "$image:$GITHUB_SHA-amd64" "$image:$GITHUB_SHA-arm64"
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            docker buildx imagetools create -t "$image:latest" "$image:$GITHUB_SHA"
+          fi

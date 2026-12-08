@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#172922">
+  <title>Что в кадре? · ResNet-18</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/camera.js"></script>
+</head>
+<body>
+  <header><span class="aperture" aria-hidden="true">◉</span> ResNet-18 <span class="dataset">ImageNet / 1 000 классов</span></header>
+  <main>
+    <section class="intro">
+      <h1>Что в кадре<span>?</span></h1>
+      <p>Помести объект в центр кадра. Модель предложит три наиболее вероятных класса.</p>
+      <fieldset id="controls">
+        <legend class="sr">Выбрать фотографию</legend>
+        <label class="action primary">Снять фото<input id="camera" type="file" accept="image/*" capture="environment"></label>
+        <label class="action">Из галереи<input id="gallery" type="file" accept="image/*"></label>
+      </fieldset>
+      <p id="status" role="status" aria-live="polite"></p>
+      <section id="results" hidden aria-labelledby="results-heading">
+        <h2 id="results-heading">Результат</h2>
+        <ol id="ranking"></ol>
+      </section>
+    </section>
+    <figure>
+      <div class="frame"><img id="preview" src="/static/chelsea.png" alt="Демонстрационная фотография кошки"></div>
+      <figcaption><span id="caption">Пример снимка</span><button id="demo" type="button">Распознать пример ↗</button></figcaption>
+    </figure>
+  </main>
+</body>
+</html>

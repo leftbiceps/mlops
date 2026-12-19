@@ -1,0 +1,138 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: feature-store-init
+data:
+  init.sql: |
+    \getenv reader DB_USER
+    \getenv password DB_PASSWORD
+    CREATE ROLE :"reader" LOGIN PASSWORD :'password';
+    CREATE TABLE camera_features (
+      camera_id text PRIMARY KEY,
+      red real NOT NULL CHECK (red BETWEEN 0 AND 4),
+      green real NOT NULL CHECK (green BETWEEN 0 AND 4),
+      blue real NOT NULL CHECK (blue BETWEEN 0 AND 4)
+    );
+    INSERT INTO camera_features VALUES ('phone', 1, 1, 1);
+    GRANT SELECT ON camera_features TO :"reader";
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: feature-store
+spec:
+  type: ClusterIP
+  selector:
+    app: feature-store
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feature-store
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: feature-store
+  template:
+    metadata:
+      labels:
+        app: feature-store
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: wait-for-credentials
+          image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+          command:
+            - /bin/sh
+            - -ec
+            - until test -s /credentials/admin-password && test -s /credentials/password; do sleep 2; done
+          volumeMounts:
+            - name: credentials
+              mountPath: /credentials
+              readOnly: true
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: postgres
+          image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: inference-config
+                  key: DB_NAME
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: admin-password
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: username
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: password
+          readinessProbe:
+            exec:
+              command: [pg_isready, -h, "127.0.0.1", -U, postgres]
+            periodSeconds: 3
+            timeoutSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          volumeMounts:
+            - name: database
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: credentials
+          secret:
+            secretName: inference-db
+        - name: database
+          emptyDir: {}
+        - name: init
+          configMap:
+            name: feature-store-init

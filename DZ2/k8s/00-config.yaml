@@ -1,0 +1,55 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inference-config
+data:
+  MODEL_NAME: resnet18
+  MODEL_PATH: /models/resnet18.onnx
+  DB_HOST: feature-store
+  DB_NAME: features
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: inference-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 256Mi
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: inference-db
+type: Opaque
+stringData:
+  username: inference_reader
+  # model-download adds fresh passwords once per namespace.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: model-download
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: provision-inference-db
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["inference-db"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: provision-inference-db
+subjects:
+  - kind: ServiceAccount
+    name: model-download
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: provision-inference-db

@@ -1,0 +1,41 @@
+transport: http
+port: 8080
+service: inference
+deployment: inference
+container: inference
+model_name: resnet18
+metadata_path: /v2/models/{model_name}
+inference_path: /v2/models/{model_name}/infer
+request: examples/request.json
+update:
+  enabled: true
+  image: ghcr.io/leftbiceps/mlops:dz2-1c98660b6c7f88daef2727650a4ffffc701c9d45-v2@sha256:ec9467a9f7437a65303e4aae1ebdd3abc04dc8074721d95e59c41436cd914075
+  metadata_path: /v2
+  field: version
+  before: "1.0"
+  after: "2.0"
+hpa:
+  enabled: true
+  name: inference
+  min_replicas: 2
+  max_replicas: 3
+  cpu_percent: 65
+  clients: 4
+  timeout_seconds: 240
+database:
+  enabled: true
+  type: postgresql
+  host: feature-store
+  port: 5432
+  name: features
+  secret: inference-db
+  username_key: username
+  password_key: password
+  admin_username: postgres
+  admin_password_key: admin-password
+  request: examples/camera.json
+  update_sql: "UPDATE camera_features SET red=1.5, green=1, blue=0.3 WHERE camera_id='phone'"
+  restore_sql: "UPDATE camera_features SET red=1, green=1, blue=1 WHERE camera_id='phone'"
+  result_path: outputs[0].data
+  expected_class_before: 285
+  expected_class_after: 282

@@ -3,6 +3,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths: ['DZ1/**', '.github/workflows/image.yml']
   workflow_dispatch:
 
 permissions:
@@ -13,6 +14,9 @@ defaults:
 
 jobs:
   test:
+    defaults:
+      run:
+        working-directory: DZ1
     strategy:
       fail-fast: false
       matrix:
@@ -54,15 +58,15 @@ jobs:
           image: ${{ env.IMAGE }}
           syft-version: v1.57.2
           format: spdx-json
-          output-file: sbom.spdx.json
+          output-file: DZ1/sbom.spdx.json
           upload-artifact: false
           upload-release-assets: false
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: checks-${{ matrix.arch }}
           path: |
-            sbom.spdx.json
-            load.json
+            DZ1/sbom.spdx.json
+            DZ1/load.json
       - name: Save tested image
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: docker save "$IMAGE" | gzip -1 > image.tar.gz
@@ -70,7 +74,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           name: image-${{ matrix.arch }}
-          path: image.tar.gz
+          path: DZ1/image.tar.gz
           retention-days: 1
           compression-level: 0
 

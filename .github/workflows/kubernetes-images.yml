@@ -1,0 +1,90 @@
+name: DZ2 · Kubernetes images
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - 'DZ1/app.py'
+      - 'DZ1/requirements.lock'
+      - 'DZ1/static/**'
+      - 'DZ2/*.py'
+      - 'DZ2/Dockerfile*'
+      - '.github/workflows/kubernetes-images.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build loader and test both versions with external weights
+        run: |
+          docker build -f DZ2/Dockerfile --target download -t dz2:download .
+          docker create --name loader dz2:download
+          docker cp loader:/app/model/resnet18.onnx "$RUNNER_TEMP/model.onnx"
+          docker run --rm dz2:download python -c "import prepare; assert prepare.valid(prepare.Path('/app/model/resnet18.onnx'))"
+          for version in 1 2; do
+            docker build -f DZ2/Dockerfile --target inference --build-arg MODEL_VERSION="$version" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "dz2:v$version" .
+            docker run -d --name resnet --read-only --memory=1g --cpus=1 -p 127.0.0.1:8080:8080 \
+              -e MODEL_PATH=/weights/network.onnx -e MODEL_NAME=custom-name \
+              -v "$RUNNER_TEMP/model.onnx:/weights/network.onnx:ro" "dz2:v$version"
+            curl --retry 30 --retry-all-errors --retry-delay 2 --max-time 5 -fsS \
+              http://127.0.0.1:8080/v2/health/ready
+            curl -fsS http://127.0.0.1:8080/v2/models/custom-name | jq -e --arg v "$version" '.versions == [$v]'
+            python3 DZ1/tests/test_contract.py
+            docker rm -f resnet
+          done
+      - if: failure()
+        run: docker logs resnet || true
+      - name: Push platform images
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for variant in download v1 v2; do
+            tag="ghcr.io/${GITHUB_REPOSITORY,,}:dz2-$GITHUB_SHA-$variant-$ARCH"
+            docker tag "dz2:$variant" "$tag"
+            docker push "$tag"
+          done
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - name: Publish multi-platform manifests
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for variant in download v1 v2; do
+            tag="ghcr.io/${GITHUB_REPOSITORY,,}:dz2-$GITHUB_SHA-$variant"
+            docker buildx imagetools create -t "$tag" "$tag-amd64" "$tag-arm64"
+            docker buildx imagetools inspect "$tag"
+          done

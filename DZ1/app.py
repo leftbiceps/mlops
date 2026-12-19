@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -13,8 +14,9 @@ from onnx.reference import ReferenceEvaluator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 ROOT = Path(__file__).resolve().parent
-MODEL = "resnet18"
-VERSION = "1"
+MODEL = os.environ.get("MODEL_NAME", "resnet18")
+MODEL_PATH = Path(os.environ.get("MODEL_PATH", ROOT / "model/resnet18.onnx"))
+VERSION = os.environ.get("MODEL_VERSION", "1")
 MODEL_SHA = "eef70310eb26bdbc70babb290ee3239599ea9aed406bade711e3d2693b9d20e8"
 IMAGE = {"name": "image", "shape": [1, 224, 224, 3], "datatype": "UINT8"}
 PROBS = {"name": "probabilities", "shape": [1, 1000], "datatype": "FP32"}
@@ -35,11 +37,10 @@ def predict(session, pixels):
 
 @asynccontextmanager
 async def lifespan(app):
-    model_path = ROOT / "model/resnet18.onnx"
-    with model_path.open("rb") as file:
+    with MODEL_PATH.open("rb") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != MODEL_SHA:
             raise RuntimeError("ResNet-18 checksum mismatch")
-    session = ReferenceEvaluator(str(model_path))
+    session = ReferenceEvaluator(str(MODEL_PATH))
     warmup = predict(session, np.zeros(IMAGE["shape"], dtype=np.uint8))
     if list(warmup.shape) != PROBS["shape"] or not np.isfinite(warmup).all():
         raise RuntimeError("Invalid ResNet-18 warm-up result")
@@ -65,7 +66,7 @@ def page():
 @app.get("/v2/")
 @app.get("/v2")
 async def server():
-    return {"name": MODEL, "version": "1.0", "extensions": ["model_repository_index"]}
+    return {"name": MODEL, "version": f"{VERSION}.0", "extensions": ["model_repository_index"]}
 
 
 @app.get("/v2/health/live")
@@ -169,6 +170,8 @@ async def infer(request: Request):
         check(isinstance(output, dict) and output.get("name") == PROBS["name"], "unknown output")
         check_parameters(output)
         async with app.state.slot:
+            if hasattr(app.state, "transform"):
+                pixels = await app.state.transform(pixels, payload.get("parameters", {}))
             probs = await asyncio.to_thread(predict, app.state.session, pixels)
         result["outputs"].append({**PROBS, "data": probs.ravel().tolist()})
     return result

@@ -1,0 +1,12 @@
+**
+!DZ1/
+!DZ1/requirements.lock
+!DZ1/app.py
+!DZ1/model/
+!DZ1/model/LICENSE.apache-2.0
+!DZ1/model/README.md
+!DZ1/static/
+!DZ1/static/*
+!DZ2/
+!DZ2/prepare.py
+!DZ2/serve.py

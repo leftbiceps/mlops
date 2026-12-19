@@ -16,7 +16,10 @@ def main():
     args = parser.parse_args()
     if min(args.requests, args.clients) < 1:
         parser.error("requests and clients must be positive")
-    path = args.url.rstrip("/") + "/v2/models/resnet18"
+    base = args.url.rstrip("/")
+    with urlopen(base + "/v2", timeout=5) as response:
+        name = json.load(response)["name"]
+    path = f"{base}/v2/models/{name}"
     with urlopen(path, timeout=5) as response:
         meta = json.load(response)
     tensor, = meta["inputs"]

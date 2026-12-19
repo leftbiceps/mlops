@@ -61,7 +61,10 @@ async function classify(file) {
     preview.alt = file ? "Снимок для распознавания" : "Демонстрационная фотография кошки";
     element("caption").textContent = file ? "Твой снимок" : "Пример снимка";
     const input = {name: "image", shape: [1, side, side, 3], datatype: "UINT8", data};
-    const response = await fetch("/v2/models/resnet18/infer", {
+    const metadata = await fetch("/v2");
+    if (!metadata.ok) throw new Error("Сервис пока недоступен.");
+    const model = (await metadata.json()).name;
+    const response = await fetch(`/v2/models/${encodeURIComponent(model)}/infer`, {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({inputs: [input]})
     });

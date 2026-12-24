@@ -13,14 +13,17 @@ def main():
     parser.add_argument("--url", default="http://127.0.0.1:8080")
     parser.add_argument("--requests", type=int, default=20)
     parser.add_argument("--clients", type=int, default=2)
+    parser.add_argument("--timeout", type=float, default=5.0, help="HTTP timeout, in seconds")
     args = parser.parse_args()
     if min(args.requests, args.clients) < 1:
         parser.error("requests and clients must be positive")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("timeout must be positive and finite")
     base = args.url.rstrip("/")
-    with urlopen(base + "/v2", timeout=5) as response:
+    with urlopen(base + "/v2", timeout=args.timeout) as response:
         name = json.load(response)["name"]
     path = f"{base}/v2/models/{name}"
-    with urlopen(path, timeout=5) as response:
+    with urlopen(path, timeout=args.timeout) as response:
         meta = json.load(response)
     tensor, = meta["inputs"]
     output = meta["outputs"][0]
@@ -33,7 +36,7 @@ def main():
         req = Request(path + "/infer", data=data, headers={"Content-Type": "application/json"})
         start = time.perf_counter()
         try:
-            with urlopen(req, timeout=60) as response:
+            with urlopen(req, timeout=args.timeout) as response:
                 out, = json.load(response)["outputs"]
                 if (out["shape"] != output["shape"] or len(out["data"]) != math.prod(output["shape"])
                         or not all(0 <= x <= 1 for x in out["data"])
@@ -41,7 +44,10 @@ def main():
                     raise ValueError("invalid inference response")
         except (OSError, ValueError, KeyError) as error:
             return None, str(error)
-        return (time.perf_counter() - start) * 1000, None
+        seconds = time.perf_counter() - start
+        if seconds > args.timeout:
+            return None, f"request took {seconds:.3f}s (limit {args.timeout}s)"
+        return seconds * 1000, None
 
     _, error = once(0)  # Warm-up is outside the measurement.
     if error:
@@ -54,9 +60,11 @@ def main():
     errors = [error for _, error in results if error]
     print(json.dumps({
         "requests": args.requests, "clients": args.clients, "successful": len(latencies),
-        "errors": len(errors), "seconds": round(elapsed, 2), "rps": round(len(latencies) / elapsed, 2),
+        "errors": len(errors), "timeout_s": args.timeout, "seconds": round(elapsed, 2),
+        "rps": round(len(latencies) / elapsed, 2),
         "p50_ms": round(statistics.median(latencies), 1) if latencies else None,
         "p95_ms": round(latencies[math.ceil(0.95 * len(latencies)) - 1], 1) if latencies else None,
+        "max_ms": round(latencies[-1], 1) if latencies else None,
     }, indent=2))
     if errors:
         raise SystemExit(errors[0])

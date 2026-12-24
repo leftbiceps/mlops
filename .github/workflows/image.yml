@@ -37,17 +37,36 @@ jobs:
           bytes=$(docker image inspect "$IMAGE" --format '{{.Size}}')
           echo "Uncompressed image size: $bytes bytes"
           test "$bytes" -lt 1000000000
+      - name: Compare predictions with the original ONNX evaluator
+        run: |
+          docker run --rm --read-only --network none --cpus=2 --memory=2g \
+            --cap-drop=ALL --security-opt=no-new-privileges -e PYTHONPATH=/app \
+            -v "$PWD/tests:/checks:ro" --entrypoint python "$IMAGE" /checks/test_equivalence.py
       - name: Start with resource limits
         run: |
           cpus=$(nproc)
           docker run -d --name resnet --cpus="$((cpus < 4 ? cpus : 4))" --memory=2g --read-only --cap-drop=ALL \
             --security-opt=no-new-privileges -p 127.0.0.1:8080:8080 "$IMAGE"
-          curl --retry 30 --retry-all-errors --retry-delay 2 --max-time 5 \
-            -fsS http://127.0.0.1:8080/v2/health/ready
+          python3 - <<'PY'
+          import time
+          from urllib.request import urlopen
+          start = time.monotonic()
+          while True:
+              try:
+                  with urlopen("http://127.0.0.1:8080/v2/health/ready", timeout=1) as response:
+                      response.read()
+                  break
+              except OSError:
+                  if time.monotonic() - start >= 5:
+                      raise
+                  time.sleep(0.05)
+          print(f"Ready in {time.monotonic() - start:.3f} s")
+          PY
       - name: Test HTTP contract and measure load
         run: |
           python3 tests/test_contract.py
           python3 scripts/load.py | tee load.json
+          python3 scripts/load.py --requests 16 --clients 8 --timeout 2 | tee burst.json
           node --check static/camera.js
       - name: Container logs
         if: failure()
@@ -67,6 +86,7 @@ jobs:
           path: |
             DZ1/sbom.spdx.json
             DZ1/load.json
+            DZ1/burst.json
       - name: Save tested image
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: docker save "$IMAGE" | gzip -1 > image.tar.gz

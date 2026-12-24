@@ -41,12 +41,13 @@ async def lifespan(app):
     with MODEL_PATH.open("rb") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != MODEL_SHA:
             raise RuntimeError("ResNet-18 checksum mismatch")
-    session = ReferenceEvaluator(str(MODEL_PATH))
+    session = ReferenceEvaluator(str(MODEL_PATH), new_ops=getattr(app.state, "onnx_ops", None))
     warmup = predict(session, np.zeros(IMAGE["shape"], dtype=np.uint8))
     if list(warmup.shape) != PROBS["shape"] or not np.isfinite(warmup).all():
         raise RuntimeError("Invalid ResNet-18 warm-up result")
     app.state.session = session
-    app.state.slot = asyncio.Lock()  # One inference per worker, leaving health routes responsive.
+    # The Kubernetes container has a one-CPU limit. A standalone server may opt into more slots.
+    app.state.slot = asyncio.Semaphore(getattr(app.state, "parallelism", 1))
     yield
 
 

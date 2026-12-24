@@ -20,6 +20,7 @@ VERSION = os.environ.get("MODEL_VERSION", "1")
 MODEL_SHA = "eef70310eb26bdbc70babb290ee3239599ea9aed406bade711e3d2693b9d20e8"
 IMAGE = {"name": "image", "shape": [1, 224, 224, 3], "datatype": "UINT8"}
 PROBS = {"name": "probabilities", "shape": [1, 1000], "datatype": "FP32"}
+CLASS_ID = {"name": "class_id", "shape": [1], "datatype": "INT64"}
 METADATA = {"name": MODEL, "versions": [VERSION], "platform": "onnx_onnxv1",
             "inputs": [IMAGE], "outputs": [PROBS]}
 MAX_BODY = 4 * 1024 * 1024
@@ -115,8 +116,12 @@ def parse_tensor(tensor):
     check(tensor.get("name") == IMAGE["name"] and tensor.get("datatype") == IMAGE["datatype"],
           "expected image with datatype UINT8")
     shape = tensor.get("shape")
-    check(shape == IMAGE["shape"] and all(type(dim) is int for dim in shape),
-          "expected image shape [1,224,224,3]")
+    signature = METADATA["inputs"][0]["shape"]
+    check(isinstance(shape, list) and len(shape) == len(signature) and all(
+        type(dim) is int and dim > 0 and expected in (-1, dim)
+        for dim, expected in zip(shape, signature)
+    ), f"expected image shape {signature}")
+    check(math.prod(shape) <= MAX_BODY // 2, "tensor exceeds request size limit")
     data = tensor.get("data")
     check(isinstance(data, list), "data must be an array")
     # Validate before NumPy can silently coerce booleans or wrap out-of-range integers.
@@ -132,6 +137,10 @@ def parse_tensor(tensor):
     return np.asarray(data, dtype=np.uint8).reshape(shape)
 
 
+def invalid_constant(value):
+    raise ValueError(f"not a JSON number: {value}")
+
+
 async def read_json(request):
     body = bytearray()
     async for chunk in request.stream():
@@ -139,7 +148,7 @@ async def read_json(request):
             raise HTTPException(413, "request exceeds 4 MiB")
         body.extend(chunk)
     try:
-        payload = json.loads(body)
+        payload = json.loads(body, parse_constant=invalid_constant)
     except (ValueError, RecursionError):
         raise HTTPException(400, "invalid JSON") from None
     check(isinstance(payload, dict), "request must be an object")
@@ -163,15 +172,23 @@ async def infer(request: Request):
     inputs = payload.get("inputs")
     check(isinstance(inputs, list) and len(inputs) == 1, "expected one input")
     pixels = parse_tensor(inputs[0])
-    outputs = payload.get("outputs", [{"name": PROBS["name"]}])
-    check(isinstance(outputs, list) and len(outputs) <= 1, "invalid requested outputs")
-    if outputs:
-        output = outputs[0]
-        check(isinstance(output, dict) and output.get("name") == PROBS["name"], "unknown output")
+    available = {item["name"]: item for item in METADATA["outputs"]}
+    outputs = payload.get("outputs", METADATA["outputs"])
+    check(isinstance(outputs, list) and len(outputs) <= len(available), "invalid requested outputs")
+    requested = []
+    for output in outputs:
+        check(isinstance(output, dict), "output must be an object")
+        name = output.get("name")
+        check(isinstance(name, str) and name in available and name not in requested,
+              "unknown or duplicate output")
         check_parameters(output)
+        requested.append(name)
+    if requested:
         async with app.state.slot:
             if hasattr(app.state, "transform"):
                 pixels = await app.state.transform(pixels, payload.get("parameters", {}))
             probs = await asyncio.to_thread(predict, app.state.session, pixels)
-        result["outputs"].append({**PROBS, "data": probs.ravel().tolist()})
+        for name in requested:
+            data = [int(probs.argmax())] if name == CLASS_ID["name"] else probs.ravel().tolist()
+            result["outputs"].append({**available[name], "data": data})
     return result

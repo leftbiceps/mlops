@@ -34,8 +34,11 @@ class Contract(unittest.TestCase):
         status, cls.meta = http(cls.path)
         assert status == 200
         cls.versioned = cls.path + "/versions/" + cls.meta["versions"][0]
-        cls.tensor, = cls.meta["inputs"]
-        cls.output, = cls.meta["outputs"]
+        tensor, = cls.meta["inputs"]
+        assert tensor["shape"] in ([1, 224, 224, 3], [1, -1, -1, 3])
+        cls.tensor = {**tensor, "shape": [1, 224, 224, 3]}
+        cls.output = cls.meta["outputs"][0]
+        assert cls.output == {"name": "probabilities", "shape": [1, 1000], "datatype": "FP32"}
 
     def test_metadata_and_health(self):
         self.assertIn("model_repository_index", http("/v2")[1]["extensions"])
@@ -89,6 +92,41 @@ class Contract(unittest.TestCase):
         self.assertEqual(http(self.path + "/versions/404")[0], 404)
         self.assertEqual(http("/v2/models/missing/infer", {})[0], 404)
         self.assertEqual(http("/v2/health/ready")[0], 200)
+
+    def test_malformed_tensors(self):
+        # Use the live signature as a seed. Keep this reproducible on both platforms.
+        rng = random.Random(2026)
+        path = self.versioned + "/infer"
+        valid = {**self.tensor, "data": [0] * math.prod(self.tensor["shape"])}
+        for index in range(40):
+            bad = rng.choice([None, False, -1, 0.25, "1", {"x": []}, [None], [], 2**60])
+            field = rng.choice(["shape", "name", "datatype", "data", "parameters"])
+            tensor = {**valid, field: bad}
+            with self.subTest(index=index, field=field):
+                status, body = http(path, {"inputs": [tensor]})
+                self.assertEqual(status, 400)
+                self.assertIsInstance(body["error"], str)
+        for raw in (b"\xff", b'{"id":NaN}', b"[" * 1500, b'{"inputs":null}'):
+            self.assertEqual(http(path, raw)[0], 400)
+        self.assertEqual(http(self.path + "/ready")[0], 200)
+
+    def test_outputs_and_version(self):
+        tensor = {**self.tensor, "data": [0] * math.prod(self.tensor["shape"])}
+        path = self.path + "/infer"
+        for outputs in ([{"name": []}], [None], [self.output, self.output]):
+            self.assertEqual(http(path, {"inputs": [tensor], "outputs": outputs})[0], 400)
+        status, prediction = http(path, {"inputs": [tensor]})
+        self.assertEqual(status, 200)
+        self.assertEqual(prediction["model_version"], self.meta["versions"][0])
+        self.assertEqual([v["name"] for v in prediction["outputs"]],
+                         [v["name"] for v in self.meta["outputs"]])
+        if len(self.meta["outputs"]) > 1:
+            scores, label = prediction["outputs"]
+            self.assertEqual(label["data"], [max(range(1000), key=scores["data"].__getitem__)])
+            tensor.update(shape=[1, 1, 1, 3], data=[0, 0, 0])
+            status, body = http(path, {"inputs": [tensor], "outputs": [{"name": "class_id"}]})
+            self.assertEqual(status, 200)
+            self.assertEqual(body["outputs"], [label])
 
     def test_mobile_photo(self):
         # RGB crop captured from the browser demo for the CC0 photo static/chelsea.png.

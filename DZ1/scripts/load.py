@@ -23,8 +23,10 @@ def main():
     with urlopen(path, timeout=5) as response:
         meta = json.load(response)
     tensor, = meta["inputs"]
-    output, = meta["outputs"]
-    payload = {"inputs": [{**tensor, "data": [128] * math.prod(tensor["shape"])}]}
+    output = meta["outputs"][0]
+    shape = [224 if dim == -1 else dim for dim in tensor["shape"]]
+    payload = {"inputs": [{**tensor, "shape": shape, "data": [128] * math.prod(shape)}],
+               "outputs": [{"name": output["name"]}]}
     data = json.dumps(payload, separators=(",", ":")).encode()
 
     def once(_):
@@ -33,7 +35,9 @@ def main():
         try:
             with urlopen(req, timeout=60) as response:
                 out, = json.load(response)["outputs"]
-                if out["shape"] != output["shape"] or abs(sum(out["data"]) - 1) > 1e-5:
+                if (out["shape"] != output["shape"] or len(out["data"]) != math.prod(output["shape"])
+                        or not all(0 <= x <= 1 for x in out["data"])
+                        or abs(sum(out["data"]) - 1) > 1e-5):
                     raise ValueError("invalid inference response")
         except (OSError, ValueError, KeyError) as error:
             return None, str(error)

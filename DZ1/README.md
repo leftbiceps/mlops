@@ -15,6 +15,8 @@ docker run --rm --cpus=4 --memory=2g -p 8080:8080 ghcr.io/leftbiceps/mlops:lates
 
 ## Контракт для проверки
 
+Для таблицы курса укажите образ `ghcr.io/leftbiceps/mlops:latest`, тип `rest`, имя модели `resnet18` и порт `8080`. Контейнер самодостаточен. Для воспроизведения конкретного запуска CI можно заменить `latest` на полный SHA опубликованной сборки.
+
 Модель `resnet18`, версия `1`, порт `8080`. Вход `image` типа `UINT8` с формой `[1,224,224,3]`, каналы RGB, пиксели 0–255. Выход `probabilities` типа `FP32` с формой `[1,1000]`. Индекс вероятности соответствует строке файла меток при отсчёте с нуля. [Метки](static/imagenet.txt) · [Спецификация KServe Open Inference Protocol](https://github.com/kserve/open-inference-protocol/blob/main/specification/protocol/inference_rest.md)
 
 | Метод | Путь | Ответ |

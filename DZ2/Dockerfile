@@ -9,7 +9,7 @@ LABEL org.opencontainers.image.source="https://github.com/leftbiceps/mlops"
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 COPY DZ1/requirements.lock .
-RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.lock "psycopg[binary]==3.3.10" && python -m pip check
+RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.lock "redis==8.2.1" && python -m pip check
 COPY DZ1/static static/
 COPY DZ1/model/LICENSE.apache-2.0 DZ1/model/README.md model/
 COPY DZ1/app.py DZ2/serve.py ./

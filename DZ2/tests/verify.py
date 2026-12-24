@@ -14,8 +14,12 @@ CFG = yaml.safe_load((ROOT / "check.yaml").read_text())
 NAMESPACE = "dz2-test-" + secrets.token_hex(4)
 CONTEXT = subprocess.check_output(["kubectl", "config", "current-context"], text=True).strip()
 KUBE = ["kubectl", "--context", CONTEXT, "-n", NAMESPACE]
-DEPLOYMENT = "deployment/" + CFG["deployment"]
-SERVICE = "service/" + CFG["service"]
+DEPLOYMENT = "deployment/inference"
+SERVICE = "service/inference"
+CM = next(yaml.safe_load_all((ROOT / "k8s/00-config.yaml").read_text()))["data"]
+MODEL = CM["MODEL_NAME"]
+FEATURE_TEST = json.loads(CM["db.json"])
+TIMEOUT = 240
 PORT = CFG["port"]
 REQUEST = (ROOT / CFG["request"]).read_bytes()
 
@@ -54,53 +58,62 @@ def http(base, path, body=None):
 
 
 def check_version(model, version):
-    update = CFG["update"]
     with forward(SERVICE) as base:
-        server = http(base, update["metadata_path"])
-        assert server["name"] == model and server[update["field"]] == version, server
-        meta = http(base, CFG["metadata_path"].format(model_name=model))
+        server = http(base, "/v2")
+        assert server["name"] == model and server["version"] == version, server
+        meta = http(base, f"/v2/models/{model}")
         assert meta["name"] == model and meta["versions"] == [version.split(".")[0]], meta
-        prediction = http(base, CFG["inference_path"].format(model_name=model), REQUEST)
+        prediction = http(base, f"/v2/models/{model}/infer", REQUEST)
         assert prediction["model_name"] == model and prediction["model_version"] in meta["versions"]
         assert len(prediction["outputs"][0]["data"]) == 1000
     print(f"Service port-forward: {model} {version}, metadata and inference OK")
 
 
 def check_database():
-    db = CFG["database"]
-    body = (ROOT / db["request"]).read_bytes()
-    path = CFG["inference_path"].format(model_name=CFG["model_name"])
+    db = CFG["db"]
+    path = f"/v2/models/{MODEL}/infer"
+    assert db["output"] == FEATURE_TEST["output"] == "class_id"
+    assert db["keys"] == ["password"]
+    assert db["mutate"] == ["redis-cli", "SET", FEATURE_TEST["key"], FEATURE_TEST["changed"]]
+    cases = [
+        (db, (ROOT / db["request"]).read_bytes()),
+        (FEATURE_TEST, json.dumps(FEATURE_TEST["request"]).encode()),
+    ]
 
-    def sql(statement):
-        result = kubectl("exec", "deployment/" + db["host"], "--", "psql", "-v",
-                         "ON_ERROR_STOP=1", "-U", "postgres", "-d", db["name"], "-c", statement)
-        assert result == "UPDATE 1", result
+    def set_calibration(command):
+        result = kubectl("exec", "deployment/" + db["deployment"], "-c", db["container"], "--", *command)
+        assert result == "OK", result
 
-    def predict(base):
-        scores = http(base, path, body)["outputs"][0]["data"]
-        return max(range(len(scores)), key=scores.__getitem__)
+    def predict(base, body):
+        outputs = {out["name"]: out["data"] for out in http(base, path, body)["outputs"]}
+        if "probabilities" in outputs:
+            scores = outputs["probabilities"]
+            assert outputs["class_id"] == [max(range(len(scores)), key=scores.__getitem__)]
+        return outputs[db["output"]]
 
     with forward(SERVICE) as base:
-        before = predict(base)
-        try:
-            sql(db["update_sql"])
-            after = predict(base)
-        finally:
-            sql(db["restore_sql"])
-        restored = predict(base)
-    print(f"PostgreSQL camera features: {before} -> {after} -> {restored}")
-    assert before == restored == db["expected_class_before"] and after == db["expected_class_after"]
+        assert http(base, path, CM["request.json"].encode())["model_name"] == MODEL
+        for case, body in cases:
+            before = predict(base, body)
+            try:
+                set_calibration(db["mutate"])
+                after = predict(base, body)
+            finally:
+                set_calibration(["redis-cli", "SET", FEATURE_TEST["key"], FEATURE_TEST["initial"]])
+            restored = predict(base, body)
+            print(f"Redis camera calibration: {before} -> {after} -> {restored}")
+            assert before == restored == case["before"] and after == case["after"] != before
 
 
 def ready_pods():
     listing = json.loads(kubectl("get", "pods", "-l", "app=inference", "-o", "json"))
     return [pod["metadata"]["name"] for pod in listing["items"]
             if not pod["metadata"].get("deletionTimestamp") and
-            any(c["type"] == "Ready" and c["status"] == "True" for c in pod["status"]["conditions"])]
+            any(c["type"] == "Ready" and c["status"] == "True" for c in pod["status"].get("conditions", []))]
 
 
 def wait_count(count, exclude=None, autoscaler=None):
-    deadline = time.monotonic() + CFG["hpa"]["timeout_seconds"]
+    deadline = time.monotonic() + TIMEOUT
     while time.monotonic() < deadline:
         pods = ready_pods()
         matched = len(pods) == count and exclude not in pods and resource(DEPLOYMENT)["spec"]["replicas"] == count
@@ -127,7 +140,7 @@ with open(path, 'rb') as file:
 """
     signature = kubectl("exec", pod, "-c", CFG["container"], "--", "python", "-c", inspect, model_path)
     with forward("pod/" + pod) as base:
-        path = CFG["inference_path"].format(model_name=CFG["model_name"])
+        path = f"/v2/models/{MODEL}/infer"
         assert http(base, path, REQUEST)["outputs"][0]["shape"] == [1, 1000]
     return signature
 
@@ -147,25 +160,23 @@ def check_recovery():
 
 
 def check_rollouts():
-    update = CFG["update"]
-    for model in ["renamed-resnet", CFG["model_name"]]:
+    for model in ["renamed-resnet", MODEL]:
         patch = json.dumps({"data": {"MODEL_NAME": model}})
         kubectl("patch", "configmap/inference-config", "--type=merge", "-p", patch)
         kubectl("rollout", "restart", DEPLOYMENT)
         wait_rollout()
-        check_version(model, update["before"])
-    kubectl("set", "image", DEPLOYMENT, CFG["container"] + "=" + update["image"])
+        check_version(model, "1.0")
+    kubectl("set", "image", DEPLOYMENT, CFG["container"] + "=" + CFG["updateImage"])
     wait_rollout()
-    check_version(CFG["model_name"], update["after"])
+    check_version(MODEL, "2.0")
     kubectl("rollout", "undo", DEPLOYMENT)
     wait_rollout()
-    check_version(CFG["model_name"], update["before"])
+    check_version(MODEL, "1.0")
 
 
 def check_dns_and_hpa():
-    hpa = CFG["hpa"]
-    name = "hpa/" + hpa["name"]
-    wait_count(hpa["min_replicas"])
+    name = "hpa/inference"
+    wait_count(2)
     # The client is a separate Pod. Each request opens a new connection through ClusterIP.
     client = """
 from concurrent.futures import ThreadPoolExecutor
@@ -194,29 +205,29 @@ with ThreadPoolExecutor(int(clients)) as pool:
 """
     image = resource(DEPLOYMENT)["spec"]["template"]["spec"]["containers"][0]["image"]
     kubectl("run", "dns-load", "--restart=Never", "--image=" + image, "--command", "--", "python",
-            "-c", client, f"http://{CFG['service']}:{PORT}", str(hpa["clients"]), str(hpa["timeout_seconds"]))
+            "-c", client, f"http://inference:{PORT}", "4", str(TIMEOUT))
     try:
-        wait_count(hpa["max_replicas"], autoscaler=name)
+        wait_count(3, autoscaler=name)
         logs = kubectl("logs", "dns-load")
         print(logs, kubectl("get", name), sep="\n")
         assert "DNS OK" in logs and "inference OK" in logs
     finally:
         kubectl("delete", "pod/dns-load", "--grace-period=2")
-    wait_count(hpa["min_replicas"], autoscaler=name)
+    wait_count(2, autoscaler=name)
     print(kubectl("get", name))
 
 
 def main():
     print(f"Context: {CONTEXT}, temporary namespace: {NAMESPACE}")
     assert kubectl("auth", "can-i", "*", "*", "--all-namespaces") == "yes"
+    assert CFG["hpa"] is True and CFG["updateImage"] == CM["UPDATE_IMAGE"]
     kubectl("create", "namespace", NAMESPACE)
     try:
-        kubectl("apply", "-f", str(ROOT / "k8s"))
-        kubectl("wait", "--for=condition=complete", "job/model-download", "--timeout=600s", timeout=615)
+        subprocess.run([str(ROOT / "deploy.sh"), NAMESPACE], check=True, timeout=600)
         print(kubectl("logs", "job/model-download"))
         wait_rollout()
         wait_rollout("deployment/feature-store")
-        check_version(CFG["model_name"], CFG["update"]["before"])
+        check_version(MODEL, "1.0")
         check_database()
         check_recovery()
         check_rollouts()

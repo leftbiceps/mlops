@@ -3,3 +3,5 @@ __pycache__/
 *.py[cod]
 .DS_Store
 DZ1/model/resnet18.onnx
+hw2-*.json
+DZ2/reports/

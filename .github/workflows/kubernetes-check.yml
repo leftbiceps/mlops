@@ -2,9 +2,9 @@ name: DZ2 · End-to-end Kubernetes check
 on:
   push:
     branches: [main]
-    paths: ['DZ2/k8s/**', 'DZ2/check.yaml', 'DZ2/examples/**', 'DZ2/tests/**', '.github/workflows/kubernetes-check.yml']
+    paths: ['DZ2/k8s/**', 'DZ2/check.yaml', 'DZ2/deploy.sh', 'DZ2/examples/**', 'DZ2/tests/**', '.github/workflows/kubernetes-check.yml']
   pull_request:
-    paths: ['DZ2/k8s/**', 'DZ2/check.yaml', 'DZ2/examples/**', 'DZ2/tests/**', '.github/workflows/kubernetes-check.yml']
+    paths: ['DZ2/k8s/**', 'DZ2/check.yaml', 'DZ2/deploy.sh', 'DZ2/examples/**', 'DZ2/tests/**', '.github/workflows/kubernetes-check.yml']
   workflow_dispatch:
 
 permissions:

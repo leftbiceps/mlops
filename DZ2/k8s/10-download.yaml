@@ -4,10 +4,10 @@ metadata:
   name: model-download
 spec:
   backoffLimit: 4
-  activeDeadlineSeconds: 600
+  activeDeadlineSeconds: 180
   template:
     spec:
-      serviceAccountName: model-download
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
@@ -18,7 +18,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: model-download
-          image: ghcr.io/leftbiceps/mlops:dz2-1c98660b6c7f88daef2727650a4ffffc701c9d45-download@sha256:8022e61ca5a1826ebf8751f82db8532e89bf089b7198bb3e8b95820170a9d4ae
+          image: ghcr.io/leftbiceps/mlops:dz2-83233ce20224916feafb71692bab53de4258ef78-download@sha256:e7d96d1db573904a9e2c1e866d96eacc977a54eded62ad282be723fd415b1ff8
           env:
             - name: MODEL_PATH
               valueFrom:

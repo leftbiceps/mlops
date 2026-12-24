@@ -41,7 +41,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: wait-for-model
-          image: ghcr.io/leftbiceps/mlops:dz2-1c98660b6c7f88daef2727650a4ffffc701c9d45-v1@sha256:706ffb760e33804434400d44bf20fc94a26a95fcd36022ed137e1c69366e5665
+          image: ghcr.io/leftbiceps/mlops:dz2-83233ce20224916feafb71692bab53de4258ef78-v1@sha256:4ba61ea99d88cf10cda5c75cfc19a69aa87ccd31f0e888fb778adf3ea7ed96dd
           command: ["/bin/sh", "-ec", 'until test -s "$MODEL_PATH"; do sleep 2; done']
           env:
             - name: MODEL_PATH
@@ -67,7 +67,7 @@ spec:
               memory: 32Mi
       containers:
         - name: inference
-          image: ghcr.io/leftbiceps/mlops:dz2-1c98660b6c7f88daef2727650a4ffffc701c9d45-v1@sha256:706ffb760e33804434400d44bf20fc94a26a95fcd36022ed137e1c69366e5665
+          image: ghcr.io/leftbiceps/mlops:dz2-83233ce20224916feafb71692bab53de4258ef78-v1@sha256:4ba61ea99d88cf10cda5c75cfc19a69aa87ccd31f0e888fb778adf3ea7ed96dd
           ports:
             - name: http
               containerPort: 8080
@@ -87,16 +87,6 @@ spec:
                 configMapKeyRef:
                   name: inference-config
                   key: DB_HOST
-            - name: DB_NAME
-              valueFrom:
-                configMapKeyRef:
-                  name: inference-config
-                  key: DB_NAME
-            - name: DB_USER
-              valueFrom:
-                secretKeyRef:
-                  name: inference-db
-                  key: username
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:

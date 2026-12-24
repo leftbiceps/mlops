@@ -1,96 +1,97 @@
 # ДЗ2 · ResNet-18 в Kubernetes
 
-Сервис принимает запросы KServe V2 по HTTP на порту **8080**. Модель по умолчанию — `resnet18`. Манифесты применяются в выбранном namespace. Для запуска из корня репозитория доступны ссылки на те же файлы. [Параметры проверки](check.yaml) · [Манифесты](k8s/) · [Обычный запрос](examples/request.json) · [Запрос с признаками](examples/camera.json)
+[Манифесты](k8s/) · [Параметры проверки курса](check.yaml) · [Запрос](examples/request.json) · [Фото с калибровкой](examples/camera.json) · [Проверки CI](https://github.com/leftbiceps/mlops/actions/workflows/kubernetes-check.yml)
 
-## Запуск и проверка
+Сервис реализует HTTP API KServe V2 на порту 8080. Для запуска нужны `kubectl`, права администратора на учебном кластере, StorageClass по умолчанию с динамическим выделением томов и Metrics Server. Команды ниже выполняются из каталога `DZ2/`.
 
-Выполняйте команды из `DZ2/`. Для проверки курса нужны административный контекст, StorageClass по умолчанию с динамическим выделением тома и Metrics Server для HPA. В примере используется отдельный namespace.
+## Проверка скриптом курса
+
+Все примеры используют локальный режим `-no-upload`. Он не расходует попытку и не отправляет отчёт. Задайте путь к выданному курсовому файлу для вашей ОС и архитектуры. В примере используется macOS на Apple Silicon.
 
 ```sh
+HW2="$HOME/Downloads/hw2-darwin-arm64"
+chmod u+x "$HW2"
 kubectl config current-context
 kubectl auth can-i '*' '*' --all-namespaces
-kubectl top nodes
 kubectl get storageclass
-kubectl create namespace mlops-dz2
-kubectl -n mlops-dz2 apply -f k8s/
-kubectl -n mlops-dz2 wait --for=condition=complete job/model-download --timeout=600s
-kubectl -n mlops-dz2 rollout status deployment/inference --timeout=180s
-kubectl -n mlops-dz2 rollout status deployment/feature-store --timeout=180s
-kubectl -n mlops-dz2 get pods,svc,pvc,jobs,hpa
-kubectl -n mlops-dz2 port-forward service/inference 8080:8080
+kubectl top nodes
 ```
 
-Для уже развёрнутого namespace достаточно последней команды. В другом терминале из `DZ2/` проверьте метаданные и выполните inference. В браузере по адресу [localhost:8080](http://localhost:8080/) также доступен интерфейс для фотографий из ДЗ1.
+**Проверка уже развёрнутого сервиса.** Для первого запуска выберите свободный namespace. Скрипт развёртывания создаёт его, генерирует пароль Redis один раз и ждёт готовности модели. Повторный запуск сохраняет пароль и файлы модели.
 
 ```sh
-curl -fsS http://127.0.0.1:8080/v2
+./deploy.sh mlops-hw2
+kubectl config set-context --current --namespace=mlops-hw2
+"$HW2" -no-upload
+```
+
+Проверяющая программа находит Deployment в активном namespace. В [inference-config](k8s/00-config.yaml) заданы `request.json`, `UPDATE_IMAGE` и `db.json` для проверки рабочей копии. Если сервис развёрнут в нескольких namespace, выберите нужный в текущем контексте.
+
+**Проверка с нуля.** Из каталога с `check.yaml` выполните команду ниже. Программа создаст временный namespace и пароль для ключа `password`, применит манифесты и удалит свои ресурсы. Предварительное развёртывание не требуется.
+
+```sh
+"$HW2" -manifests -no-upload
+```
+
+Запуск без `-no-upload` предназначен для сдачи и передаёт отчёт на сервер курса. Дождитесь подтверждения отправки перед выключением компьютера. Файлы проверяющей программы в репозиторий не входят.
+
+## Проверка API
+
+В первом терминале откройте доступ к сервису. Его DNS-адрес из другого Pod в том же namespace — `http://inference:8080`.
+
+```sh
+kubectl -n mlops-hw2 port-forward service/inference 8080:8080
+```
+
+Во втором терминале можно запросить метаданные и отправить RGB-кадр. В браузере на [localhost:8080](http://localhost:8080/) доступен интерфейс для фотографий.
+
+```sh
 curl -fsS http://127.0.0.1:8080/v2/models/resnet18
 curl -fsS -H 'Content-Type: application/json' --data-binary @examples/request.json \
   http://127.0.0.1:8080/v2/models/resnet18/infer
 ```
 
-Внутри namespace адрес сервиса — `http://inference:8080`. Пример содержит готовый RGB-тензор `UINT8 [1,224,224,3]`, ответ — 1 000 вероятностей `FP32 [1,1000]`. Выходы соответствуют [меткам ImageNet](../DZ1/static/imagenet.txt).
+Модель принимает `image` формата UINT8 с формой `[1,H,W,3]`. В метаданных переменные измерения обозначены `-1`. Сервис приводит кадр к 224×224. Ответ содержит 1 000 вероятностей `probabilities` и номер наиболее вероятного класса `class_id`. Порядок классов соответствует [меткам ImageNet](../DZ1/static/imagenet.txt).
 
-## Автоматический прогон
+## Как проверяются требования
 
-Скрипт использует текущий контекст, создаёт новый namespace со случайным именем и удаляет его в конце. Он проверяет обе реплики, port-forward, отдельный Pod с доступом по DNS, смену имени, восстановление Pod, обновление и откат, PostgreSQL и масштабирование. Весь прогон запускается в GitHub Actions на отдельном кластере. [Скрипт](tests/verify.py) · [Запуски проверки](https://github.com/leftbiceps/mlops/actions/workflows/kubernetes-check.yml)
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install PyYAML==6.0.3
-.venv/bin/python -u tests/verify.py
-```
-
-## Что проверяет каждое задание
-
-| Компонент | Реализация и наблюдаемый результат |
+| Компонент | Реализация |
 |---|---|
-| Deployment и Service | `inference` запускает две реплики за ClusterIP. Каждая запрашивает 400m CPU и 384 MiB памяти, лимиты — 1 CPU и 1 GiB. В манифестах закреплены SHA-256 образов для amd64 и arm64. |
-| ConfigMap | `MODEL_NAME` и `MODEL_PATH` передаются через `configMapKeyRef` из `inference-config`. После смены имени и `kubectl rollout restart` меняются имя в `/v2`, модельные маршруты и ответ inference. |
-| Хранение | Job `model-download` скачивает закреплённую ревизию с Hugging Face, проверяет SHA-256 и атомарно помещает веса в `/models/resnet18.onnx`. При сетевой ошибке доступны те же проверенные веса в образе Job из ДЗ1. Повторный запуск Job переиспользует корректный файл. |
-| Перезапуск | Только Job пишет в PVC `inference-data`. Init-контейнер ждёт готовый файл. Все реплики монтируют том только для чтения. Тест сравнивает хеш и время изменения файла до и после удаления Pod, а также время завершения Job. |
-| Пробы | Uvicorn начинает принимать запросы после проверки файла и прогрева ResNet-18. Startup и readiness используют `/v2/health/ready`, liveness — `/v2/health/live`. |
-| Обновление | `kubectl set image` меняет образ контейнера `inference`. Версия сервера в `GET /v2` проходит путь `1.0 → 2.0 → 1.0` после `rollout undo`. Версия модели в метаданных и в ответе inference меняется синхронно. |
-| HPA | Целевая загрузка — 65% от запроса CPU. Четыре клиента из Pod `dns-load` вызывают реальный inference. HPA увеличивает число реплик с двух до трёх и возвращает к двум после снятия нагрузки. Окно стабилизации при уменьшении — 30 секунд. |
-| PostgreSQL | Временные пароли генерируются при первом запуске Job. У его ServiceAccount есть только `get` и `patch` для Secret `inference-db`. Сервис получает пользователя с правом SELECT, база хранит тестовые данные в `emptyDir` и создаёт их заново при замене Pod базы. |
+| Deployment и Service | За ClusterIP работают две реплики `inference`. Запрос ресурсов на каждую — 400m CPU и 384 MiB памяти, лимиты — 1 CPU и 1 GiB. Образы для amd64 и arm64 закреплены по digest. |
+| ConfigMap | Контейнер получает `MODEL_NAME` и `MODEL_PATH` из `inference-config`. После смены имени и перезапуска обновляются метаданные и пути запросов. |
+| Job и PVC | `model-download` получает ONNX-файл с Hugging Face, проверяет SHA-256 и атомарно сохраняет его в `/models/resnet18.onnx`. При недоступности сети Job берёт те же веса из своего образа. Контейнеры сервера монтируют `inference-data` только для чтения. |
+| Пробы | Init-контейнер ждёт файл. Uvicorn начинает обслуживать запросы после проверки весов и прогрева ResNet. Startup и readiness обращаются к `/v2/health/ready`, liveness — к `/v2/health/live`. |
+| Обновление и откат | Вторая версия указана в `check.yaml` и ConfigMap. При обновлении и откате поле `versions` в метаданных модели проходит путь `["1"] → ["2"] → ["1"]`. |
+| HPA | Цель — 65% от запрошенного CPU. Под нагрузкой число реплик растёт до трёх. После снятия нагрузки HPA возвращает две реплики с окном стабилизации 30 с. |
+| База признаков | Redis и приложение читают пароль из `inference-db`. В Git хранится только описание Secret. Для ручного запуска используйте `deploy.sh`, чтобы заполнить его перед стартом контейнеров. Тестовые значения Redis живут в пределах запуска Pod базы. |
 
-PVC использует `ReadWriteOnce`, что допускает несколько Pod на одном узле. Для томов с ограничением подключения к одному узлу реплики должны размещаться вместе. Локальная проверка использует k3s с `local-path`.
+Том использует `ReadWriteOnce`. Для хранилища, допускающего подключение к одному узлу, обе реплики должны размещаться на этом узле. Локальная проверка использует односерверный k3d с `local-path`.
 
-## Проверка признаков
+## Влияние признаков на результат
 
-Для камеры `phone` сервис читает из PostgreSQL коэффициенты красного, зелёного и синего каналов перед нормализацией. Один и тот же снимок кошки показывает влияние признаков на вход модели. Команды ниже выполняются при работающем port-forward. Для вывода только наиболее вероятного класса используется `jq`.
+Ключ `camera:phone` задаёт усиление красного, зелёного и синего каналов. Сервис читает его для запросов с `parameters.camera_id=phone` и применяет коэффициенты до нормализации. Один и тот же снимок кошки даёт классы 285, 282, затем снова 285. Для вывода номера класса в примере нужен `jq`.
 
 ```sh
 classify_photo() {
   curl -fsS -H 'Content-Type: application/json' --data-binary @examples/camera.json \
     http://127.0.0.1:8080/v2/models/resnet18/infer |
-    jq '.outputs[0].data | to_entries | max_by(.value)'
+    jq '.outputs[] | select(.name == "class_id") | .data[0]'
 }
 classify_photo
-kubectl -n mlops-dz2 exec deployment/feature-store -- psql -U postgres -d features \
-  -c "UPDATE camera_features SET red=1.5, green=1, blue=0.3 WHERE camera_id='phone'"
+kubectl -n mlops-hw2 exec deployment/feature-store -- redis-cli SET camera:phone '[1.5,1,0.3]'
 classify_photo
-kubectl -n mlops-dz2 exec deployment/feature-store -- psql -U postgres -d features \
-  -c "UPDATE camera_features SET red=1, green=1, blue=1 WHERE camera_id='phone'"
+kubectl -n mlops-hw2 exec deployment/feature-store -- redis-cli SET camera:phone '[1,1,1]'
 classify_photo
 ```
 
-Ожидаемый результат для примера — `285 (Egyptian cat) → 282 (tiger cat) → 285 (Egyptian cat)`. Обычный запрос без `parameters.camera_id` использует исходные RGB-значения.
+Встроенный в ConfigMap запрос использует однотонный RGB-кадр, чтобы не хранить большой массив пикселей в конфигурации. Для него те же коэффициенты меняют класс с 623 на 111. Оба примера проходят через ResNet-18. Ответ вычисляется как индекс максимальной вероятности.
 
-## Сборка и обновление
+## Воспроизводимая проверка в CI
 
-В GitHub Actions обе версии собираются из общего [сервиса ДЗ1](../DZ1/app.py) и [модуля признаков](serve.py) с разными значениями `MODEL_VERSION`. Веса поставляет отдельный образ Job. Все три образа опубликованы в том же публичном пакете GHCR под отдельными тегами `dz2-<commit>-v1`, `dz2-<commit>-v2` и `dz2-<commit>-download`. [Сборка образов](../.github/workflows/kubernetes-images.yml) · [Пакет GHCR](https://github.com/leftbiceps/mlops/pkgs/container/mlops)
-
-Для ручного обновления и отката используйте окружение с PyYAML из раздела автоматической проверки. После каждой смены Pod запускайте port-forward заново, чтобы проверить `GET /v2`.
+[Сборка образов](../.github/workflows/kubernetes-images.yml) публикует версии v1, v2 и Job в [GHCR](https://github.com/leftbiceps/mlops/pkgs/container/mlops). [Интеграционный тест](tests/verify.py) использует отдельный временный namespace, проверяет доступ по DNS, обе реплики, неизменность файлов на PVC после удаления Pod, смену имени, обновление, откат, Redis и масштабирование. Он также запускается в [GitHub Actions](../.github/workflows/kubernetes-check.yml).
 
 ```sh
-image_v2=$(.venv/bin/python -c 'import yaml; print(yaml.safe_load(open("check.yaml"))["update"]["image"])')
-kubectl -n mlops-dz2 set image deployment/inference "inference=$image_v2"
-kubectl -n mlops-dz2 rollout status deployment/inference
-kubectl -n mlops-dz2 exec deployment/inference -c inference -- python -c \
-  'from urllib.request import urlopen; print(urlopen("http://127.0.0.1:8080/v2").read().decode())'
-kubectl -n mlops-dz2 rollout undo deployment/inference
-kubectl -n mlops-dz2 rollout status deployment/inference
-kubectl -n mlops-dz2 exec deployment/inference -c inference -- python -c \
-  'from urllib.request import urlopen; print(urlopen("http://127.0.0.1:8080/v2").read().decode())'
+python3 -m venv .venv
+.venv/bin/python -m pip install PyYAML==6.0.3
+.venv/bin/python -u tests/verify.py
 ```
